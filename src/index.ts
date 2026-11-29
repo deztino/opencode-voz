@@ -787,7 +787,7 @@ while (!salir) {
       if (!paused && !p.playing) break;
       $.NSThread.sleepForTimeInterval(0.03);
     }
-    send({ id: req.id, ok: !stopped });
+    send({ id: req.id, ok: !stopped, stopped: stopped });
   }
 }
 `.trim()
@@ -1088,7 +1088,7 @@ function promptParaGroq(terminos: string[]): string | undefined {
 }
 
 /** Versión del plugin que escribe el log (actualizar junto con package.json). */
-const VERSION_LOG = "0.2.46"
+const VERSION_LOG = "0.2.48"
 const RUTA_LOG_DICTADO = join(process.env.HOME ?? tmpdir(), ".local/share/opencode/log/voz-dictado.log")
 const MAX_LINEAS_LOG_DICTADO = 200
 const RUTA_LOG_REMOTO = join(process.env.HOME ?? tmpdir(), ".local/share/opencode/log/voz-remoto.log")
@@ -1121,6 +1121,12 @@ function registrarLogRemoto(mensaje: string) {
   } catch {
     // diagnóstico auxiliar
   }
+}
+
+/** Texto exacto que llegó al motor de voz, con saltos aplanados y recortado para el log. */
+function logTextoTts(motor: "edge" | "say" | "cache", texto: string) {
+  const seguro = texto.replace(/\s+/g, " ").slice(0, 300)
+  registrarLogRemoto(`tts ${motor} chars=${texto.length} texto="${seguro}"`)
 }
 
 /**
@@ -1410,7 +1416,10 @@ export default Plugin.define({
     let edgeWorker: ChildProcess | undefined
     const edgePendientes = new Map<number, (ok: boolean) => void>()
     let playerWorker: ChildProcess | undefined
-    const playerPendientes = new Map<number, (ok: boolean) => void>()
+    const playerPendientes = new Map<
+      number,
+      (res: { ok: boolean; stopped: boolean }) => void
+    >()
 
     function asegurarEdgeWorker(): ChildProcess | undefined {
       if (!EDGE_PYTHON) return undefined
@@ -1468,12 +1477,12 @@ export default Plugin.define({
           buf = buf.slice(nl + 1)
           if (!line) continue
           try {
-            const msg = JSON.parse(line) as { id?: number; ok?: boolean }
+            const msg = JSON.parse(line) as { id?: number; ok?: boolean; stopped?: boolean }
             if (typeof msg.id === "number") {
               const resolver = playerPendientes.get(msg.id)
               if (resolver) {
                 playerPendientes.delete(msg.id)
-                resolver(msg.ok === true)
+                resolver({ ok: msg.ok === true, stopped: msg.stopped === true })
               }
             }
           } catch {
@@ -1483,7 +1492,7 @@ export default Plugin.define({
       })
       const limpiar = () => {
         if (playerWorker === child) playerWorker = undefined
-        for (const [, resolver] of playerPendientes) resolver(false)
+        for (const [, resolver] of playerPendientes) resolver({ ok: false, stopped: false })
         playerPendientes.clear()
       }
       child.on("error", limpiar)
@@ -2140,9 +2149,11 @@ export default Plugin.define({
       turno?: string,
       forzar = false,
       alEmpezar?: () => void,
-    ): Promise<boolean> {
-      if (!(await esperarSiPausado(gen))) return false
-      if ((!forzar && sessionID && sesionApagada(sessionID)) || perdioTurnoVoz(turno)) return false
+    ): Promise<{ ok: boolean; stopped: boolean }> {
+      if (!(await esperarSiPausado(gen))) return { ok: false, stopped: false }
+      if ((!forzar && sessionID && sesionApagada(sessionID)) || perdioTurnoVoz(turno)) {
+        return { ok: false, stopped: false }
+      }
       const ctrl = `${file}.ctrl`
       borrarSilencioso(ctrl)
       archivoCtrl = ctrl
@@ -2158,7 +2169,7 @@ export default Plugin.define({
       try {
         const worker = asegurarPlayerWorker()
         const id = nextReqId++
-        const ok = await new Promise<boolean>((resolve) => {
+        const res = await new Promise<{ ok: boolean; stopped: boolean }>((resolve) => {
           playerPendientes.set(id, resolve)
           if (sessionID || turno) {
             vigilante = setInterval(() => {
@@ -2180,10 +2191,19 @@ export default Plugin.define({
             worker.stdin?.write(JSON.stringify({ id, file, ctrl }) + "\n")
           } catch {
             playerPendientes.delete(id)
-            resolve(false)
+            resolve({ ok: false, stopped: false })
           }
         })
-        return ok && gen === generation && !perdioTurnoVoz(turno) && (forzar || !(sessionID && sesionApagada(sessionID)))
+        // "stopped" distingue un corte pedido (Stop en otra sesión) de un fallo del
+        // reproductor: solo el segundo autoriza el respaldo `say`.
+        return {
+          ok:
+            res.ok &&
+            gen === generation &&
+            !perdioTurnoVoz(turno) &&
+            (forzar || !(sessionID && sesionApagada(sessionID))),
+          stopped: res.stopped,
+        }
       } finally {
         cambiarReproduciendo(-1)
         if (vigilante) clearInterval(vigilante)
@@ -2195,6 +2215,7 @@ export default Plugin.define({
 
     async function sintetizarEdge(text: string, gen: number, voiceOverride?: string): Promise<string | undefined> {
       if (!EDGE_BIN || gen !== generation) return undefined
+      logTextoTts("edge", text)
       const voice = voiceOverride ?? vozEdgeActual()
       const file = tmpFile()
 
@@ -2236,6 +2257,7 @@ export default Plugin.define({
       turno?: string,
       alEmpezar?: () => void,
     ): Promise<boolean> {
+      logTextoTts("say", text)
       if (!(await esperarSiPausado(gen))) return false
       if (sessionID) sesionHablando = sessionID
       guardarEstadoHablando(true, { sessionID: sessionID ?? sesionHablando, turno })
@@ -2319,13 +2341,14 @@ export default Plugin.define({
                 entradaSesion.archivos.push(archivo)
                 guardarCacheAudios()
               }
-              const ok = await playMp3(archivo, gen, sessionID, turno, forzar, liberarSintesis)
+              const res = await playMp3(archivo, gen, sessionID, turno, forzar, liberarSintesis)
               if (!guardarEnUltimo) borrarSilencioso(archivo)
               if (cortado()) {
                 interrumpido = true
                 return
               }
-              if (!ok && gen === generation) {
+              if (!res.ok && !res.stopped && gen === generation) {
+                registrarLogRemoto(`respaldo say: reproductor falló sesion=${sessionID ?? "-"}`)
                 await speakSay(text, gen, undefined, sessionID, turno, liberarSintesis)
                 if (cortado()) interrumpido = true
               }
@@ -2654,6 +2677,8 @@ export default Plugin.define({
       guardarCacheAudios()
       const entrada = mensajes[destino]
       sesionActiva = id
+      registrarLogRemoto(`repetir sesion=${id} indice=${destino}/${mensajes.length - 1}`)
+      logTextoTts("cache", entrada.texto ?? "")
       if (concurrenciaActual() === "cortar") {
         cortarAudioGlobal()
         turnoActivo = reclamarTurnoVoz(id)
@@ -2677,9 +2702,10 @@ export default Plugin.define({
             try {
               if (gen !== generation || perdioTurnoVoz(turno) || dictandoEnCurso()) return
               if (!(await esperarTurnoLibre(gen, id, true, turno))) return
-              const ok = await playMp3(archivo, gen, id, turno, true)
+              const res = await playMp3(archivo, gen, id, turno, true)
               // Si el MP3 quedó viejo o el reproductor falla tras recargar, se sintetiza el texto.
-              if (!ok && gen === generation && entrada.texto && !dictandoEnCurso()) {
+              // Un corte pedido desde otra sesión no cuenta como fallo.
+              if (!res.ok && !res.stopped && gen === generation && entrada.texto && !dictandoEnCurso()) {
                 const texto = entrada.texto
                 entrada.texto = ""
                 encolarFragmento(texto, id, true)
@@ -2722,6 +2748,10 @@ export default Plugin.define({
           return estadoActual()
         },
         estado: async () => estadoActual(),
+        sesionHablando: async () => {
+          const info = leerEstadoHablandoInfo()
+          return { activo: info.activo, sessionID: info.activo ? info.sessionID : "" }
+        },
         alternar: async () => {
           muted = !muted
           await ctx.storage.set("muted", muted)
@@ -2866,6 +2896,31 @@ export default Plugin.define({
         },
         listarVocabulario: async () => {
           return { terminos: cargarVocabulario(), ruta: rutaVocabulario() }
+        },
+        leerVocabulario: async () => {
+          const ruta = rutaVocabulario()
+          try {
+            const contenido = existsSync(ruta) ? readFileSync(ruta, "utf8") : ""
+            return { contenido, ruta }
+          } catch {
+            return { contenido: "", ruta }
+          }
+        },
+        guardarVocabulario: async (input) => {
+          const contenido = String((input as { contenido?: string } | undefined)?.contenido ?? "")
+          const ruta = rutaVocabulario()
+          try {
+            mkdirSync(dirname(ruta), { recursive: true })
+            writeFileSync(ruta, contenido, "utf8")
+            cacheVocab = undefined
+            return { ok: true, ruta }
+          } catch (error) {
+            return {
+              ok: false,
+              ruta,
+              error: error instanceof Error ? error.message : String(error),
+            }
+          }
         },
         leerReglas: async () => {
           try {

@@ -1,5 +1,7 @@
 # opencode-voz
 
+*[Read English Summary & Installation below](#english-summary--installation)*
+
 Plugin de OpenCode **en español** y **solo para macOS** (no compatible con Windows ni Linux), con ida y vuelta completa por voz: lee en voz alta
 las respuestas del asistente y permite dictar mensajes por micrófono directo al
 chat desde la app de escritorio.
@@ -14,18 +16,19 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
   escritura muestra una barra horizontal de nivel con los segundos, **Pausar /
   Reanudar**, **Cancelar** y **Enviar voz**. Se ocultan las pills normales,
   incluida **Ajustes**, y vuelven al terminar.
-- **Ajustes en un solo menú:** la pill **"Ajustes"** abre un menú con Charla contínua,
+- **Ajustes en un solo menú:** la pill **"⚙️ Ajustes"** abre un menú con Charla contínua,
   APAGAR VOZ PLUGIN, Charla contínua, Género de Voz, Motor de lectura (Edge /
   macOS), Motor de dictado
   (Auto/ElevenLabs/Groq), Eco, Permisos en voz alta, Espera para enviar y
   Espera en charla contínua (2/3/5/10/20 segundos, tocás para ciclar cada una),
   Audio entre hilos (cortar anterior / esperar turno, lo mismo que `/cortar`) y
-  Corregir vocabulario (abre la lista de palabras, lo mismo que `/corregir`).
+  Corregir vocabulario (abre el archivo de palabras en orden alfabético y permite editarlo o borrar palabras, lo mismo que `/corregir`).
   Reemplaza a las cuatro pills que estaban en la barra; en remoto estos
   controles apuntan al plugin local. A la derecha de **Charla contínua** queda
-  el pill **Permisos en voz alta** (check verde o prohibido): si lo apagás, no
+  el pill **Permisos 📣 / 🔕** (según esté prendido o silenciado): si lo apagás, no
   se dicen los avisos de permiso pendiente ni las respuestas "Permitido una
   vez / siempre" o "Permiso rechazado".
+- **Sesión que está hablando, visible en la lista:** la fila/pestaña de esa sesión muestra **🔊 Reproduciendo** mientras suena, **❚❚ En pausa** en amarillo si está en pausa, y nada si el audio está en cola o sintetizándose. Usa el mismo mecanismo de inyección de DOM que el plugin de horas (no hay slot oficial para esa lista), así que depende de atributos internos de OpenCode.
 - **El texto va al compositor:** al transcribir, se agrega al final de lo que
   ya había escrito (con un espacio si hacía falta) y aparece **"Enviar en Ns"**;
   tocar ese pill envía de una vez (segundo clic después de "Enviar voz"), mientras
@@ -83,7 +86,7 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
   `say` (voz local de macOS, offline). En `auto` usa `edge` si está instalado.
 
 ### Dictado por voz (STT), VAD y Auto-mic
-- **Botón "Hablar"** con borde rojo bien visible (relleno rojo al presionarlo o
+- **Botón "🎤 Hablar"** con borde rojo bien visible (relleno rojo al presionarlo o
   mientras graba) al lado de "Voz" arriba del cuadro de escritura:
   - Corta y bloquea la voz del asistente, pide el micrófono en silencio y suena
     el beep antes de empezar a grabar. No se abre ningún modal: la charla de
@@ -98,7 +101,8 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
   - Transcribe con **ElevenLabs Scribe v3** o **Groq Whisper**, elegible desde
     **Ajustes > Motor** (automático con respaldo, o uno solo),
     usando vocabulario personalizado desde `~/.config/opencode/voz-vocabulario.md`,
-    editable rápido con `/corregir palabra` o `/corregir lista`.
+    editable desde `/corregir` (el diálogo muestra el archivo completo en orden
+    alfabético y permite cambiar o borrar palabras) o rápido con `/corregir palabra`.
   - Cada intento queda en `~/.local/share/opencode/log/voz-dictado.log`
     (incluyendo si se envió vocabulario y cuántos términos/caracteres), y si
     falta la clave del motor elegido el popup avisa cuál falta.
@@ -121,9 +125,9 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
 ### Comandos
 - `/cortar` — Alterna entre cortar el audio de otra sesión (por defecto) o esperar turno.
 - `/corregir palabra` — Agrega una palabra o frase al vocabulario de dictado.
-- `/corregir` o `/corregir lista` — Muestra las palabras guardadas y permite sumar nuevas.
+- `/corregir` o `/corregir lista` — Muestra las palabras guardadas en orden alfabético, permite sumar nuevas y editar o borrar las existentes.
 - **Reglas de lectura:** abrí **Ajustes > Reglas de lectura** (o el comando "Editar reglas de lectura") y editá el archivo `~/.config/opencode/voz-limpieza.md` con reglas `texto a buscar -> texto que se dice` (lado derecho vacío para borrar, líneas con `;` son comentarios). Viene con `*` suprimido, `#` → "número" y `codigo_corto=leer` para que se lea el texto dentro de los bloques de código; también podés poner `decir` o `omitir`. Se recarga sola al guardar.
-- **Frases para cortar:** "dejar de escuchar", "deja de escuchar", "dejar de dictar", "deja de dictar", "parar dictado" y "para dictado" (misma regla intencional: con charla prendida envía lo dictado y sigue escuchando; con la charla apagada cierra sin enviar). El "Gracias." que el reconocimiento agrega después de esas frases se descarta.
+- **Frases para cortar:** "dejar de escuchar", "deja de escuchar", "dejar de dictar", "deja de dictar", "parar dictado" y "para dictado" (misma regla intencional: con charla prendida envía lo dictado y sigue escuchando; con la charla apagada cierra sin enviar). **"Enviar ahora"** (también "enviá ahora", "mandar ahora" y "mandá ahora") manda lo dictado al final de la frase **aunque la pill esté apagada**, sin incluir la frase en el mensaje. El "Gracias." fantasma que el reconocimiento agrega al final de una transcripción se descarta (antes solo detrás de esas frases).
 - Paleta de comandos: **Vocabulario de voz (`/corregir`)**, **Cortar audio de
   otro hilo (`/cortar`)**, **Cambiar voz femenina o masculina**, **Activar o
   desactivar Auto-mic**, **Hablar mensaje por voz**, **Pausar o seguir la voz**,
@@ -134,7 +138,7 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
 ```text
 src/index.ts   motor de voz, trabajadores persistentes, eventos, avisos y transcripción (servidor)
 src/rpc.ts     contrato RPC entre la parte gráfica y el servidor
-src/gui.tsx    pills ("Voz", "Hablar", "Auto-mic on/off", "Fem/Masc"), VAD, compositor y comandos (app de escritorio)
+src/gui.tsx    pills ("Voz", "🎤 Hablar", "🔊 Escuchar", "⚙️ Ajustes"), VAD, compositor y comandos (app de escritorio)
 assets/        efectos de sonido (beep.wav, staplebops-01.aac, staplebops-02.aac)
 FEATURES.md    descripción completa de todas las funcionalidades del sistema
 ```
@@ -202,3 +206,40 @@ Genera `dist/gui-experimental.cjs`, que es lo que carga la app de escritorio.
 | `OPENCODE_STT_GROQ_MODEL` | modelo de Groq (por defecto `whisper-large-v3-turbo`) |
 | `OPENCODE_STT_GROQ_LANG` | idioma para Groq (por defecto `es`) |
 | `OPENCODE_STT_VOCAB_FILE` | ruta al archivo de vocabulario (por defecto `~/.config/opencode/voz-vocabulario.md`) |
+
+---
+
+## English Summary & Installation
+
+**opencode-voz** is a full-duplex Spanish voice plugin for **OpenCode Desktop on macOS** (macOS only; not compatible with Windows or Linux). It provides real-time sentence-by-sentence streaming text-to-speech (TTS) and microphone speech-to-text (STT) dictation with Voice Activity Detection (VAD) and hands-free continuous conversation mode directly inside the OpenCode Desktop UI.
+
+> **Language note:** The UI controls and default voices are designed for Spanish (`es`), though voices and STT language codes can be customized via environment variables (`OPENCODE_TTS_VOICE`, `OPENCODE_STT_GROQ_LANG`, `OPENCODE_STT_LANG`).
+
+### Quick Install (macOS)
+
+1. **Clone and build the desktop UI bundle:**
+   ```bash
+   git clone https://github.com/deztino/opencode-voz.git ~/opencode-voz
+   cd ~/opencode-voz
+   npm install
+   npm run build
+   ```
+
+2. **Add the plugin to `~/.config/opencode/opencode.json`:**
+   ```json
+   "plugins": ["/Users/your-username/opencode-voz"]
+   ```
+
+3. **(Optional) Install `edge-tts` for neural streaming voices:**
+   ```bash
+   pipx install edge-tts
+   ```
+   If `edge-tts` is not installed, the plugin automatically falls back to macOS native `say` offline voices.
+
+4. **Required for voice dictation (STT):** Add at least one API key (`GROQ_API_KEY` for Groq Whisper or `ELEVENLABS_API_KEY` for ElevenLabs Scribe v3; having both enables automatic fallback) in `~/.config/opencode/.env`:
+   ```bash
+   GROQ_API_KEY=your_groq_key
+   ELEVENLABS_API_KEY=your_elevenlabs_key
+   ```
+
+5. **Restart OpenCode Desktop** (`Cmd+Q` and reopen).

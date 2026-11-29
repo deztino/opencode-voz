@@ -100,6 +100,17 @@ const TIENE_VOZ = {
   additionalProperties: false,
 } as const
 
+/** Sesión que está leyendo en voz alta, según el estado compartido entre instancias. */
+const SESION_HABLANDO = {
+  type: "object",
+  properties: {
+    activo: { type: "boolean" },
+    sessionID: { type: "string" },
+  },
+  required: ["activo", "sessionID"],
+  additionalProperties: false,
+} as const
+
 /** Si el plugin de voz está apagado en esa sesión. */
 const SESION_APAGADA = {
   type: "object",
@@ -142,6 +153,29 @@ const VOCAB_LISTA = {
     ruta: { type: "string" },
   },
   required: ["terminos", "ruta"],
+  additionalProperties: false,
+} as const
+
+/** Contenido editable del archivo de vocabulario de dictado. */
+const VOCAB_ARCHIVO = {
+  type: "object",
+  properties: {
+    contenido: { type: "string" },
+    ruta: { type: "string" },
+  },
+  required: ["contenido", "ruta"],
+  additionalProperties: false,
+} as const
+
+/** Resultado de guardar el archivo de vocabulario de dictado. */
+const VOCAB_GUARDADAS = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    ruta: { type: "string" },
+    error: { type: "string" },
+  },
+  required: ["ok", "ruta"],
   additionalProperties: false,
 } as const
 
@@ -239,6 +273,8 @@ export const Voz = Rpc.define({
     parar: { input: VACIO, output: ESTADO },
     /** Devuelve el estado actual. */
     estado: { input: VACIO, output: ESTADO },
+    /** Sesión que está leyendo en voz alta (archivo de estado compartido). */
+    sesionHablando: { input: VACIO, output: SESION_HABLANDO },
     /** Silencia o vuelve a activar la lectura. */
     alternar: { input: VACIO, output: ESTADO },
     /** Alterna entre voz femenina y voz masculina. */
@@ -281,6 +317,10 @@ export const Voz = Rpc.define({
     agregarVocabulario: { input: VOCAB_ENTRADA, output: VOCAB_RESULTADO },
     /** Devuelve las palabras actuales del vocabulario de dictado. */
     listarVocabulario: { input: VACIO, output: VOCAB_LISTA },
+    /** Lee el contenido editable del archivo de vocabulario de dictado. */
+    leerVocabulario: { input: VACIO, output: VOCAB_ARCHIVO },
+    /** Guarda el contenido editable del archivo de vocabulario de dictado. */
+    guardarVocabulario: { input: REGLAS_ENTRADA, output: VOCAB_GUARDADAS },
     /** Lee el archivo editable de reglas de limpieza antes de leer en voz alta. */
     leerReglas: { input: VACIO, output: REGLAS_ARCHIVO },
     /** Guarda el archivo editable de reglas de limpieza. */

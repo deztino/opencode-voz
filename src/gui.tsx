@@ -1,6 +1,7 @@
 import { Command, ComposerPill, Plugin, Style, type ComposerPillView } from "@opencode/plugin/gui"
-import { For, Show, createEffect, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
+import { createEffect, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import { Voz } from "./rpc.js"
+import { instalarIndicadorSesion } from "./indicador-sesion.js"
 
 type Estado = {
   hablando: boolean
@@ -36,9 +37,12 @@ const AUTO_MIC_ESTABILIZACION_MS = 500
 const AUTO_MIC_UMBRAL_MIN = 0.009
 const AUTO_MIC_MULTIPLICADOR_RUIDO = 2.1
 const AUTO_MIC_MIN_VOZ_MS = 200
-/** Paciencia del VAD en Charla contínua: la elige "Espera en charla contínua" en Ajustes. */
+/** Paciencia del VAD: con Charla contínua la elige "Espera en charla contínua"; sin ella, "Espera para enviar". */
 const PACIENCIA_MAX_MS = 20000
-const pacienciaBase = () => (leerEsperaCharlaSeg() || 5) * 1000
+/** Tope del dictado común (sin Charla contínua), como en la 0.2.3. */
+const PACIENCIA_MAX_DICTADO_MS = 8000
+const pacienciaBase = (charla: boolean) => (charla ? leerEsperaCharlaSeg() || 5 : leerEsperaSeg()) * 1000
+const pacienciaTope = (charla: boolean) => (charla ? PACIENCIA_MAX_MS : PACIENCIA_MAX_DICTADO_MS)
 /** El recorder entrega un trozo cada 2 s; así siempre hay audio suficiente para transcribir. */
 const STT_TROZO_MS = 2000
 /** Tramos más cortos que esto no se mandan al STT: audio casi vacío y Groq alucina. */
@@ -52,7 +56,7 @@ const ESPERA_MAX_SEG = 20
 const ESPERA_CHARLA_STORAGE_KEY = "opencode-voz.esperaCharla"
 const ESPERA_CHARLA_DEFECTO_SEG = 5
 /** Versión que se muestra en la pill de la derecha (actualizar con package.json). */
-const VERSION_GUI = "0.2.46"
+const VERSION_GUI = "0.2.48"
 
 function leerEsperaCharlaSeg(): number {
   try {
@@ -142,6 +146,18 @@ function quitarComandoDeEscuchar(texto: string): string {
   return texto
     .replace(/\b(?:dejar|dej[áa])\s+de\s+(?:escuchar|dictar)\b[.!?¡!…]*\s*$/iu, "")
     .replace(/\bpar(?:ar|[áa])\s+(?:el\s+)?dictado\b[.!?¡!…]*\s*$/iu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+/** "Enviar ahora" manda el texto aunque la pill Charla contínua esté apagada. */
+function terminaConComandoEnviarAhora(texto: string): boolean {
+  return /(?:enviar|envia|mandar|manda)\s+ahora$/iu.test(normalizarParaComando(texto))
+}
+
+function quitarComandoEnviarAhora(texto: string): string {
+  return texto
+    .replace(/\b(?:enviar|envi[áa]|env[ií]a|mandar|mand[áa])\s+ahora\b[.!?¡!…]*\s*$/iu, "")
     .replace(/\s+/g, " ")
     .trim()
 }
@@ -282,11 +298,10 @@ button:is(
 ) {
   opacity: 0.8 !important;
 }
-/* Fondo gris semitransparente en los que no traen un fondo propio (flechas, Ajustes y dictado). */
+/* Fondo gris semitransparente en los que no traen un fondo propio (flechas y dictado). */
 button:is(
   [title^="Reproducir la respuesta"], [aria-label^="Reproducir la respuesta"],
   [title^="No hay respuesta"], [aria-label^="No hay respuesta"],
-  [title^="Ajustes de voz"], [aria-label^="Ajustes de voz"], [aria-label="Ajustes"],
   [title="Descartar la grabación y volver a los botones normales"],
   [aria-label="Descartar la grabación y volver a los botones normales"],
   [title="Cancelar el envío automático y conservar el texto para editarlo"],
@@ -306,12 +321,25 @@ button:is(
 ) {
   background-color: rgba(148, 163, 184, 0.16) !important;
 }
-/* Ajustes: recuadro negro para hacer juego con los otros botones. */
-button[title^="Ajustes de voz"],
-button[aria-label^="Ajustes de voz"],
-button[aria-label="Ajustes"] {
+/* Ajustes, Permisos y Versión: fondo transparente con recuadro negro, como los otros botones. */
+button:is(
+  [title^="Ajustes de voz"], [aria-label^="Ajustes de voz"], [aria-label="Ajustes"],
+  [title^="Los permisos se dicen en voz alta"], [aria-label^="Los permisos se dicen en voz alta"],
+  [title^="Los permisos están silenciados"], [aria-label^="Los permisos están silenciados"],
+  [title^="Plugin de voz v"], [aria-label^="Plugin de voz v"]
+) {
+  background: transparent !important;
   border-color: #000000 !important;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.85) !important;
+}
+/* Ajustes, Permisos y Versión: gris al 30% al pasar el mouse. */
+button:is(
+  [title^="Ajustes de voz"], [aria-label^="Ajustes de voz"], [aria-label="Ajustes"],
+  [title^="Los permisos se dicen en voz alta"], [aria-label^="Los permisos se dicen en voz alta"],
+  [title^="Los permisos están silenciados"], [aria-label^="Los permisos están silenciados"],
+  [title^="Plugin de voz v"], [aria-label^="Plugin de voz v"]
+):hover {
+  background: rgba(148, 163, 184, 0.3) !important;
 }
 /* Pills sin acción: texto gris en vez de blanco. */
 button[aria-disabled="true"],
@@ -343,13 +371,64 @@ button[aria-label^="Reproducir la respuesta"] *,
 button[title^="Reproducir la respuesta"] * {
   color: #facc15 !important;
 }
+/* Color del texto de las pills cuyo color antes ponía el ícono. */
+button[title="Pausar la lectura en voz alta"], button[aria-label="Pausar la lectura en voz alta"],
+button[title="Pausar la lectura en voz alta"] *, button[aria-label="Pausar la lectura en voz alta"] * {
+  color: #22c55e !important;
+}
+button[title="Seguir la lectura desde donde quedó"], button[aria-label="Seguir la lectura desde donde quedó"],
+button[title="Seguir la lectura desde donde quedó"] *, button[aria-label="Seguir la lectura desde donde quedó"] * {
+  color: #facc15 !important;
+}
+button[title="Cortar la reproducción ahora"], button[aria-label="Cortar la reproducción ahora"],
+button[title="Cortar la reproducción ahora"] *, button[aria-label="Cortar la reproducción ahora"] * {
+  color: #ffffff !important;
+}
+/* Ajustes, Permisos y Versión: texto gris. */
+button[title^="Ajustes de voz"], button[aria-label^="Ajustes de voz"], button[aria-label="Ajustes"],
+button[title^="Plugin de voz v"], button[aria-label^="Plugin de voz v"],
+button[title^="Los permisos se dicen en voz alta"], button[aria-label^="Los permisos se dicen en voz alta"],
+button[title^="Los permisos están silenciados"], button[aria-label^="Los permisos están silenciados"],
+button[title^="Ajustes de voz"] *, button[aria-label^="Ajustes de voz"] *, button[aria-label="Ajustes"] *,
+button[title^="Plugin de voz v"] *, button[aria-label^="Plugin de voz v"] *,
+button[title^="Los permisos se dicen en voz alta"] *, button[aria-label^="Los permisos se dicen en voz alta"] *,
+button[title^="Los permisos están silenciados"] *, button[aria-label^="Los permisos están silenciados"] * {
+  color: #8b93a5 !important;
+}
+/* Pausar voz: el texto parpadea mientras se reproduce (antes parpadeaba el ícono). */
+@keyframes opencode-voz-texto {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+button[title="Pausar la lectura en voz alta"] *,
+button[aria-label="Pausar la lectura en voz alta"] * {
+  animation: opencode-voz-texto 1.1s ease-in-out infinite;
+}
+/* Parlante inyectado en la lista de sesiones / pestañas (indicador-sesion.ts). */
+[data-voz-indicador] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 4px;
+  margin-right: 4px;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: #22c55e;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.voz-indicador-texto {
+  font-size: 11px;
+  opacity: 0.85;
+}
+[data-voz-indicador][data-pausa="true"] {
+  color: #facc15;
+}
 `
 
 /** Ícono propio de pausa (dos palitos): la app no tiene ícono de pausa. */
 const ICONO_PAUSA = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="3.2" height="10" rx="1.2" fill="currentColor"/><rect x="8.8" y="3" width="3.2" height="10" rx="1.2" fill="currentColor"/></svg>`
-
-/** Ícono estándar de grabar: un redondito (la app no trae uno propio). */
-const ICONO_GRABAR = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5" fill="currentColor"/></svg>`
 
 function formatoSegundos(total: number): string {
   const mins = String(Math.floor(total / 60)).padStart(2, "0")
@@ -371,7 +450,7 @@ function blobABase64(blob: Blob): Promise<string> {
 }
 
 export default Plugin.define({
-  icons: { pausa: ICONO_PAUSA, grabar: ICONO_GRABAR },
+  icons: { pausa: ICONO_PAUSA },
   setup(ctx) {
     const rootOwner = getOwner()
     let desmontado = false
@@ -390,10 +469,13 @@ export default Plugin.define({
       permisosVoz: true,
       concurrencia: "cortar",
     })
+    const [sesionHablando, setSesionHablando] = createSignal<{ activo: boolean; sessionID: string }>({
+      activo: false,
+      sessionID: "",
+    })
     const [dictado, setDictado] = createSignal<EstadoDictado>("libre")
     const [segundos, setSegundos] = createSignal(0)
     const [autoMic, setAutoMic] = createSignal(leerAutoMic())
-    const [pulsoVoz, setPulsoVoz] = createSignal(false)
     const [sesionesSinVoz, setSesionesSinVoz] = createSignal<ReadonlySet<string>>(new Set())
     const [audios, setAudios] = createSignal({ actual: 0, total: 0 })
 
@@ -421,7 +503,6 @@ export default Plugin.define({
     let sonarFinAlParar = false
     let timerGrabacion: ReturnType<typeof setInterval> | undefined
     let timerAutoMic: ReturnType<typeof setTimeout> | undefined
-    let timerPulso: ReturnType<typeof setInterval> | undefined
     let dialogoAbierto = false
     let detenerActivo: (() => void) | undefined
     let ultimaTeclaEn = 0
@@ -432,27 +513,6 @@ export default Plugin.define({
         timerAutoMic = undefined
       }
     }
-
-    // Hace parpadear el icono de la pill de voz mientras se reproduce audio.
-    createEffect(() => {
-      if (!estado().hablando || estado().pausado) {
-        if (timerPulso) {
-          clearInterval(timerPulso)
-          timerPulso = undefined
-        }
-        setPulsoVoz(false)
-        return
-      }
-      if (!timerPulso) {
-        timerPulso = setInterval(() => setPulsoVoz((valor) => !valor), 1000)
-      }
-      onCleanup(() => {
-        if (timerPulso) {
-          clearInterval(timerPulso)
-          timerPulso = undefined
-        }
-      })
-    })
 
     const teclasIgnoradas = new Set([
       "Shift",
@@ -556,6 +616,14 @@ export default Plugin.define({
       return Boolean(server && !server.builtin)
     }
     const carpetaActual = () => ctx.sessions.current()?.directory
+    /**
+     * La lectura es global (archivo compartido), pero las pills son de la sesión que
+     * se está mirando: si el audio viene de otra, no mostramos Pausar/Stop acá.
+     */
+    const vozDeOtraSesion = (sessionID: string | undefined) => {
+      const info = sesionHablando()
+      return info.activo && Boolean(info.sessionID) && info.sessionID !== sessionID
+    }
     const opciones = (directory?: string) => {
       const dir = directory ?? carpetaActual()
       return dir ? { location: { directory: dir } } : undefined
@@ -753,6 +821,20 @@ export default Plugin.define({
       }
     }
 
+    /** La sesión que habla sale del archivo compartido entre instancias (el audio lo reproduce el plugin local). */
+    const refrescarSesionHablando = async () => {
+      try {
+        const res = (await ctx.client.rpc(Voz).sesionHablando({})) as { activo: boolean; sessionID: string }
+        const antes = sesionHablando()
+        if (res.activo !== antes.activo || res.sessionID !== antes.sessionID) {
+          diagPlugin(`sesionHablando activo=${res.activo} id=${res.sessionID || "-"}`)
+        }
+        setSesionHablando(res)
+      } catch {
+        // servidor todavía no listo; lo resuelve el próximo sondeo
+      }
+    }
+
     const pausar = async (directory?: string) => {
       try {
         setEstado(
@@ -935,6 +1017,29 @@ export default Plugin.define({
       }
     }
 
+    const guardarVocabularioContenido = async (contenido: string) => {
+      try {
+        const { rpc, opts } = vozEstado(sesionActual()?.server, carpetaActual())
+        const res = (await rpc.guardarVocabulario({ contenido }, opts)) as {
+          ok: boolean
+          ruta: string
+          error?: string
+        }
+        if (!res.ok) {
+          ctx.toast.show({
+            title: "No se pudo guardar el vocabulario",
+            description: res.error,
+            variant: "error",
+          })
+          return
+        }
+        ctx.toast.show({ title: "Vocabulario guardado", description: res.ruta, variant: "success" })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        ctx.toast.show({ title: "Error al guardar el vocabulario", description: msg, variant: "error" })
+      }
+    }
+
     const abrirDialogoVocabulario = () => {
       soltarFocoBoton()
       setTimeout(() => {
@@ -942,7 +1047,8 @@ export default Plugin.define({
         runWithOwner(rootOwner, () => {
           ctx.dialogs.open((dialog) => {
             const [termino, setTermino] = createSignal("")
-            const [terminos, setTerminos] = createSignal<string[]>([])
+            const [contenido, setContenido] = createSignal("")
+            const [ruta, setRuta] = createSignal("")
             const [cargandoLista, setCargandoLista] = createSignal(true)
             let campo: HTMLInputElement | undefined
 
@@ -951,27 +1057,46 @@ export default Plugin.define({
               enfocarCuadroTexto()
             }
 
+            /** Comentarios arriba y palabras en orden alfabético (sin importar mayúsculas). */
+            const ordenar = (texto: string) => {
+              const lineas = texto.split(/\r?\n/)
+              const cabecera = lineas.filter((linea) => !linea.trim() || linea.trim().startsWith("#"))
+              const palabras = lineas.filter((linea) => linea.trim() && !linea.trim().startsWith("#"))
+              palabras.sort((a, b) => a.trim().localeCompare(b.trim(), "es", { sensitivity: "base" }))
+              const salida = [...cabecera, ...palabras].join("\n")
+              return salida.endsWith("\n") ? salida : `${salida}\n`
+            }
+
             const cargarLista = async () => {
               setCargandoLista(true)
               try {
                 const { rpc, opts } = vozEstado(sesionActual()?.server, carpetaActual())
-                const res = (await rpc.listarVocabulario({}, opts)) as {
-                  terminos: string[]
-                  ruta: string
-                }
-                setTerminos(Array.isArray(res.terminos) ? res.terminos : [])
+                const res = (await rpc.leerVocabulario({}, opts)) as { contenido: string; ruta: string }
+                setContenido(ordenar(res.contenido ?? ""))
+                setRuta(res.ruta ?? "")
               } catch {
-                setTerminos([])
+                setContenido("")
               } finally {
                 setCargandoLista(false)
               }
             }
 
             const guardar = () => {
-              const limpio = termino().trim()
-              if (!limpio) return
+              const limpio = termino().trim().replace(/\s+/g, " ")
+              let texto = contenido()
+              if (limpio) {
+                const existentes = texto
+                  .split(/\r?\n/)
+                  .map((linea) => linea.trim().replace(/\s+/g, " "))
+                  .filter((linea) => linea && !linea.startsWith("#"))
+                if (!existentes.some((linea) => linea.toLowerCase() === limpio.toLowerCase())) {
+                  const sep = texto.length === 0 || texto.endsWith("\n") ? "" : "\n"
+                  texto = `${texto}${sep}${limpio}\n`
+                  setContenido(texto)
+                }
+              }
               cerrar()
-              void guardarTerminoVocabulario(limpio)
+              void guardarVocabularioContenido(ordenar(texto))
             }
 
             onMount(() => {
@@ -982,13 +1107,13 @@ export default Plugin.define({
             return (
               <ctx.ui.Dialog
                 title="Vocabulario de voz (/corregir)"
-                description="Escribí una palabra o frase nueva para mejorar el dictado. Enter guarda, Escape cierra."
+                description="Palabras en orden alfabético, una por renglón (las líneas con # se ignoran). Editá o borrá directamente; el campo de arriba agrega una rápida. Guardar escribe el archivo ordenado; Escape cierra."
                 footer={
                   <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end" }}>
                     <ctx.ui.Button variant="neutral" onClick={cerrar}>
                       Cerrar
                     </ctx.ui.Button>
-                    <ctx.ui.Button variant="contrast" disabled={!termino().trim()} onClick={guardar}>
+                    <ctx.ui.Button variant="contrast" disabled={cargandoLista()} onClick={guardar}>
                       Guardar
                     </ctx.ui.Button>
                   </div>
@@ -1025,36 +1150,35 @@ export default Plugin.define({
                       outline: "none",
                     }}
                   />
-                  <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
-                    <strong style={{ "font-size": "13px" }}>
-                      {cargandoLista() ? "Cargando palabras…" : `Palabras guardadas (${terminos().length})`}
-                    </strong>
-                    <Show
-                      when={!cargandoLista() && terminos().length > 0}
-                      fallback={
-                        <Show when={!cargandoLista()}>
-                          <span style={{ opacity: 0.75, "font-size": "13px" }}>
-                            Todavía no hay palabras guardadas.
-                          </span>
-                        </Show>
-                      }
-                    >
-                      <ul
-                        style={{
-                          margin: "0",
-                          padding: "8px 12px 8px 26px",
-                          "max-height": "180px",
-                          "overflow-y": "auto",
-                          "border-radius": "6px",
-                          border: "1px solid rgba(128, 128, 128, 0.35)",
-                          "font-size": "13px",
-                          "line-height": "1.5",
-                          "user-select": "text",
-                        }}
-                      >
-                        <For each={terminos()}>{(item) => <li>{item}</li>}</For>
-                      </ul>
-                    </Show>
+                  <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+                    <textarea
+                      aria-label="Palabras guardadas del vocabulario"
+                      placeholder="Una palabra o frase por renglón"
+                      value={contenido()}
+                      onInput={(e) => setContenido(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault()
+                          cerrar()
+                        }
+                      }}
+                      rows={12}
+                      style={{
+                        width: "100%",
+                        padding: "10px",
+                        "border-radius": "6px",
+                        border: "1px solid currentColor",
+                        background: "transparent",
+                        color: "inherit",
+                        font: "inherit",
+                        "box-sizing": "border-box",
+                        resize: "vertical",
+                        outline: "none",
+                      }}
+                    />
+                    <span style={{ "font-size": "12px", opacity: 0.7, "user-select": "text" }}>
+                      {cargandoLista() ? "Cargando…" : ruta()}
+                    </span>
                   </div>
                 </div>
               </ctx.ui.Dialog>
@@ -1386,7 +1510,8 @@ export default Plugin.define({
         const [estadoVoz, setEstadoVoz] = createSignal<EstadoVoz>("esperando")
         const [nivelMic, setNivelMic] = createSignal(0)
         const [silencioMs, setSilencioMs] = createSignal(0)
-        const [pacienciaMs, setPacienciaMs] = createSignal(pacienciaBase())
+        const [pacienciaMs, setPacienciaMs] = createSignal(pacienciaBase(autoMic()))
+        const [procesandoTramo, setProcesandoTramo] = createSignal(false)
         const [esperaSinVozMs, setEsperaSinVozMs] = createSignal(0)
         const [grabacionPausada, setGrabacionPausada] = createSignal(false)
         const [audioUtil, setAudioUtil] = createSignal(false)
@@ -1646,7 +1771,7 @@ export default Plugin.define({
           setNivelMic(0)
           setSilencioMs(0)
           setEsperaSinVozMs(0)
-          setPacienciaMs(pacienciaBase())
+          setPacienciaMs(pacienciaBase(autoMic()))
           setEstadoVoz("esperando")
         }
 
@@ -1658,6 +1783,7 @@ export default Plugin.define({
           if (cancelado || cerrado || blob.size < 200) return
           if (transcripcionParcialEnVuelo) return
           transcripcionParcialEnVuelo = true
+          setProcesandoTramo(true)
           try {
             const audioBase64 = await blobABase64(blob)
             if (cancelado || cerrado) return
@@ -1667,14 +1793,19 @@ export default Plugin.define({
               diagPlugin(`tramo error=${res.error.slice(0, 120)}`)
               return
             }
-            // Groq le agrega a veces un "Gracias." fantasma DESPUÉS de la frase
-            // comando. Eso hace que no se detecte "dejar de escuchar" al final y
-            // que el texto quede abajo sin enviarse (reportado por el usuario).
+            // Groq le agrega a veces un "Gracias." fantasma al final del audio,
+            // sobre todo cuando el tramo termina con silencio (lo oyó como voz).
+            // Detrás de una frase comando además impedía detectar "dejar de escuchar".
             const crudo = res.text.trim()
-            const texto = crudo
-              .replace(/((?:dejar|deja)\s+de\s+(?:escuchar|dictar)|par(?:ar|a)\s+(?:el\s+)?dictado)[.!?…]*\s+gracias[.!?…]*\s*$/iu, "$1")
-              .trim()
-            if (texto !== crudo) diagPlugin('tramo: "Gracias." fantasma después de la frase, descartado')
+            const sinComando = crudo.replace(
+              /((?:dejar|deja)\s+de\s+(?:escuchar|dictar)|par(?:ar|a)\s+(?:el\s+)?dictado)[.!?…]*\s+gracias[.!?…]*\s*$/iu,
+              "$1",
+            )
+            const texto = sinComando.replace(/(^|\s+)gracias[.!?…]*\s*$/iu, "$1").trim()
+            if (texto !== crudo) {
+              const donde = sinComando !== crudo ? "después de la frase" : "al final"
+              diagPlugin(`tramo: "Gracias." fantasma ${donde}, descartado`)
+            }
             if (!texto) return
             textoParcialAcumulado = textoParcialAcumulado ? `${textoParcialAcumulado} ${texto}` : texto
             textoParcialUltimo = texto
@@ -1687,6 +1818,7 @@ export default Plugin.define({
             diagPlugin(`tramo fallo: ${error instanceof Error ? error.message : String(error)}`)
           } finally {
             transcripcionParcialEnVuelo = false
+            setProcesandoTramo(false)
           }
         }
 
@@ -1712,24 +1844,11 @@ export default Plugin.define({
          * Si el acumulado termina con "dejar de escuchar": apaga Charla contínua
          * o envía el texto sin la frase, según el estado de la pill.
          */
-        const procesarFrase = () => {
-          if (cancelado || cerrado) return
-          if (!terminaConComandoDeEscuchar(textoParcialAcumulado)) return
-          diagPlugin("tramo frase detectada al silencio")
-          if (!autoMic()) {
-            apagarEscucha("comando con la pill apagada")
-            return
-          }
-          const texto = quitarComandoDeEscuchar(textoParcialAcumulado)
+        /** Deja el texto en el compositor con cuenta para enviar y cierra el mic. */
+        const enviarTextoDelTramo = (texto: string, motivo: string) => {
+          diagPlugin(`tramo ${motivo} chars=${texto.length}`)
           textoParcialAcumulado = ""
           textoParcialUltimo = ""
-          if (!texto) {
-            // "Dejar de escuchar" dicho solo: no hay mensaje que enviar, pero
-            // tiene que dejar de escuchar igual (antes seguía con el mic abierto).
-            apagarEscucha("comando sin texto")
-            return
-          }
-          diagPlugin(`tramo comando enviar chars=${texto.length}`)
           textoPegado = ""
           textoVisto = false
           textoDestinoId = ""
@@ -1748,6 +1867,43 @@ export default Plugin.define({
           } catch {
             // ignora si ya frenó
           }
+        }
+
+        /**
+         * "Enviar ahora" manda lo dicho aunque la pill esté apagada; "dejar de
+         * dictar" sigue respetándola (envía con Charla contínua, cierra si no).
+         */
+        const procesarFrase = () => {
+          if (cancelado || cerrado) return
+          const acumulado = textoParcialAcumulado
+          if (terminaConComandoEnviarAhora(acumulado)) {
+            const texto = quitarComandoEnviarAhora(acumulado)
+            if (!texto) {
+              void vozSonido(session.server)
+                .sonidoSinVoz({}, opcionesSonido(session.server, session.directory))
+                .catch(() => {})
+              setDictado("libre")
+              cerrarDialogo()
+              ctx.toast.show({ title: "No se escuchó texto para enviar", variant: "default" })
+              return
+            }
+            enviarTextoDelTramo(texto, "enviar ahora detectado")
+            return
+          }
+          if (!terminaConComandoDeEscuchar(acumulado)) return
+          diagPlugin("tramo frase detectada al silencio")
+          if (!autoMic()) {
+            apagarEscucha("comando con la pill apagada")
+            return
+          }
+          const texto = quitarComandoDeEscuchar(acumulado)
+          if (!texto) {
+            // "Dejar de escuchar" dicho solo: no hay mensaje que enviar, pero
+            // tiene que dejar de escuchar igual (antes seguía con el mic abierto).
+            apagarEscucha("comando sin texto")
+            return
+          }
+          enviarTextoDelTramo(texto, "comando enviar")
         }
 
         /**
@@ -1878,10 +2034,12 @@ export default Plugin.define({
                 return
               }
 
-              // Paciencia adaptativa con piso de 5 s y tope de 8 s: +1 s a los 9 s
-              // de voz, +2 s a los 20 s y +3 s a los 30 s.
+              // Paciencia adaptativa: base de Ajustes ("Espera para enviar" en el dictado
+              // común, "Espera en charla contínua" con la pill prendida) +1 s a los 9 s
+              // de voz, +2 s a los 20 s y +3 s a los 30 s, con tope de 8 s sin charla.
+              const charla = autoMic()
               const extra = speechMs > 30000 ? 3000 : speechMs > 20000 ? 2000 : speechMs > 9000 ? 1000 : 0
-              const paciencia = Math.min(PACIENCIA_MAX_MS, pacienciaBase() + extra)
+              const paciencia = Math.min(pacienciaTope(charla), pacienciaBase(charla) + extra)
               setPacienciaMs(paciencia)
 
               if (silenceSince === null) {
@@ -1904,7 +2062,7 @@ export default Plugin.define({
               }
             }, VAD_TICK_MS)
 
-            diagPlugin(`vad: iniciado state=${ctxAudio.state}`)
+            diagPlugin(`vad: iniciado state=${ctxAudio.state} charla=${autoMic()} paciencia=${pacienciaBase(autoMic())}ms`)
             if (ctxAudio.state === "suspended") {
               void ctxAudio.resume().catch(() => {})
             }
@@ -2115,8 +2273,9 @@ export default Plugin.define({
         const enviarAcumulado = () => {
           if (cancelado || cerrado) return
           const crudo = textoParcialAcumulado.trim()
-          const limpio = quitarComandoDeEscuchar(crudo)
-          if (!autoMic() && esComandoDejarDeEscuchar(crudo)) {
+          const enviarAhora = terminaConComandoEnviarAhora(crudo)
+          const limpio = enviarAhora ? quitarComandoEnviarAhora(crudo) : quitarComandoDeEscuchar(crudo)
+          if (!enviarAhora && !autoMic() && esComandoDejarDeEscuchar(crudo)) {
             void vozSonido(session.server).sonidoSinVoz({}, opcionesSonido(session.server, session.directory)).catch(() => {})
             desactivarAutoMic()
             setDictado("libre")
@@ -2322,8 +2481,8 @@ export default Plugin.define({
               return "Grabación en pausa. Tocá Reanudar para seguir dictando o Detener y transcribir para enviar."
             }
             return autoMic()
-              ? "Charla contínua activa: se cierra solo en 8 segundos si no hablás. Enter detiene ya, Escape cancela."
-              : "Se cierra solo en 8 segundos si no hablás. Enter detiene ya, Escape cancela."
+              ? "Charla contínua activa: se cierra solo en 8 segundos si no hablás. Decí «enviar ahora» para mandar, Enter detiene, Escape cancela."
+              : "Se cierra solo en 8 segundos si no hablás. Decí «enviar ahora» para mandar, Enter detiene, Escape cancela."
           }
           if (f === "transcribiendo") return "Procesando tu audio…"
           if (f === "error") return "No se pudo transcribir el audio. Podés copiar el detalle o cerrar con Escape."
@@ -2334,6 +2493,9 @@ export default Plugin.define({
 
         // Cuenta corta para la pill de nivel: tiempo hasta que el silencio dispara el envío.
         const cuentaSilencio = () => {
+          // Mientras se transcribe el último tramo, la barra no debe mostrar el
+          // timeout de "sin voz": el dictado ya terminó, estamos procesando.
+          if (procesandoTramo()) return "procesando"
           if (grabacionPausada()) return "pausa"
           const ev = estadoVoz()
           if (ev === "esperando") {
@@ -2442,11 +2604,24 @@ export default Plugin.define({
       order: 15,
       show: (input): ComposerPillView | undefined => {
         if (apagada() || dictado() !== "libre") return undefined
+        const escuchar = (): ComposerPillView =>
+          sesionesSinVoz().has(input.session.id)
+            ? { label: "🔊 Escuchar", title: "No hay voz grabada para repetir en esta sesión" }
+            : {
+                label: "🔊 Escuchar",
+                title: "Reproducir el audio seleccionado (el más reciente por defecto)",
+                run: () => {
+                  soltarFocoBoton()
+                  void repetir(input.session.directory, input.session.id)
+                  enfocarCuadroTexto()
+                },
+              }
+        // Si la voz suena en otra sesión, esta barra muestra el estado de esta sesión.
+        if (vozDeOtraSesion(input.session.id)) return escuchar()
         const actual = estado()
         if (actual.hablando && actual.pausado) {
           return {
-            label: "Seguir voz",
-            icon: "outline-audio",
+            label: "❚❚ Seguir voz",
             tone: "danger",
             title: "Seguir la lectura desde donde quedó",
             run: () => {
@@ -2474,8 +2649,7 @@ export default Plugin.define({
         }
         if (actual.hablando) {
           return {
-            label: "Pausar voz",
-            icon: pulsoVoz() ? "waveform" : "outline-wave-audio",
+            label: "❚❚ Pausar voz",
             tone: "success",
             title: "Pausar la lectura en voz alta",
             run: () => {
@@ -2497,23 +2671,7 @@ export default Plugin.define({
             },
           }
         }
-        if (sesionesSinVoz().has(input.session.id)) {
-          return {
-            label: "Escuchar",
-            icon: "circle-ban-sign",
-            title: "No hay voz grabada para repetir en esta sesión",
-          }
-        }
-        return {
-          label: "Escuchar",
-          icon: "outline-audio",
-          title: "Reproducir el audio seleccionado (el más reciente por defecto)",
-          run: () => {
-            soltarFocoBoton()
-            void repetir(input.session.directory, input.session.id)
-            enfocarCuadroTexto()
-          },
-        }
+        return escuchar()
       },
     })
 
@@ -2521,10 +2679,19 @@ export default Plugin.define({
       id: "detener-voz",
       order: 14,
       show: (input): ComposerPillView | undefined => {
-        if (apagada() || dictado() !== "libre" || !estado().hablando) return undefined
+        // El estado por evento a veces se pierde entre instancias: el archivo compartido
+        // manda, así que Stop aparece si cualquiera de los dos dice que hay audio. Pero
+        // solo en la sesión que suena: en otra se mostraría el estado equivocado.
+        if (
+          apagada() ||
+          dictado() !== "libre" ||
+          vozDeOtraSesion(input.session.id) ||
+          (!estado().hablando && !sesionHablando().activo)
+        ) {
+          return undefined
+        }
         return {
-          label: "Stop",
-          icon: "stop",
+          label: "◽ Stop",
           tone: "danger",
           title: "Cortar la reproducción ahora",
           run: () => {
@@ -2546,7 +2713,7 @@ export default Plugin.define({
         // Si no hay adónde ir, la flecha se oculta (como Stop cuando no se reproduce).
         if (actual <= 1) return undefined
         return {
-          label: "◀",
+          label: "🔺",
           tone: "warning",
           title: "Reproducir la respuesta anterior",
           run: () => {
@@ -2566,7 +2733,7 @@ export default Plugin.define({
         const { actual, total } = audios()
         if (total === 0 || actual >= total) return undefined
         return {
-          label: "▶",
+          label: "🔻",
           tone: "warning",
           title: "Reproducir la respuesta siguiente",
           run: () => {
@@ -2621,8 +2788,7 @@ export default Plugin.define({
           }
         }
         return {
-          label: "Hablar",
-          icon: ctx.icons.grabar,
+          label: "🎤 Hablar",
           tone: "danger",
           title: "Grabar mensaje de voz y enviarlo",
           run: alternarDictado,
@@ -2639,6 +2805,13 @@ export default Plugin.define({
         const encendidos = Math.max(0, Math.min(8, Math.round((nivel / 100) * 8)))
         const barra = "█".repeat(encendidos) + "░".repeat(8 - encendidos)
         const cuenta = controlDictado()?.cuentaSilencio() ?? ""
+        if (cuenta === "procesando") {
+          return {
+            label: "Procesando…",
+            icon: "outline-rotate-clockwise",
+            title: "Transcribiendo lo que dictaste",
+          }
+        }
         return {
           label: `${barra}${cuenta ? ` ${cuenta}` : ""}`,
           icon: "outline-wave-audio",
@@ -2747,14 +2920,12 @@ export default Plugin.define({
           enfocarCuadroTexto()
         }
         return {
-          label: "Ajustes",
-          icon: "settings-gear",
+          label: "⚙️ Ajustes",
           title: "Ajustes de voz: apagar, Charla contínua, parar dictado, género, motores, eco, permisos y esperas",
           rows: [
             {
               id: "voz-on-off",
-              label: "APAGAR VOZ PLUGIN",
-              icon: "outline-audio",
+              label: "⏻ APAGAR VOZ PLUGIN",
               tone: "success",
               detail: "on",
               run: cambiar(alternarApagada),
@@ -2881,8 +3052,7 @@ export default Plugin.define({
         if (apagada() || dictado() !== "libre") return undefined
         const activo = estado().permisosVoz !== false
         return {
-          label: "Permisos en voz alta",
-          icon: activo ? "circle-check" : "circle-ban-sign",
+          label: activo ? "Permisos 📣" : "Permisos 🔕",
           tone: activo ? "success" : undefined,
           title: activo
             ? "Los permisos se dicen en voz alta. Clic para silenciarlos"
@@ -3183,6 +3353,7 @@ export default Plugin.define({
             const dir = carpetaActual()
             if (dir && evento.location?.directory && evento.location.directory !== dir) return
             setEstado(evento.data as Estado)
+            void refrescarSesionHablando()
           }),
         )
         bajas.push(
@@ -3221,7 +3392,26 @@ export default Plugin.define({
     const sondeo = setInterval(() => {
       void refrescar()
       void refrescarApagada()
+      void refrescarSesionHablando()
     }, 2000)
+
+    // Parlante en la fila/pestaña de la sesión que está hablando: 🔊 sonando,
+    // ❚❚ en pausa, nada si está en cola o sintetizando.
+    const iconoIndicador = (): "🔊" | "❚❚" | undefined => {
+      const info = sesionHablando()
+      const actual = estado()
+      if (!info.activo || !info.sessionID || actual.enCola || actual.sintetizando) return undefined
+      return actual.pausado ? "❚❚" : "🔊"
+    }
+    const scheduleIndicador = instalarIndicadorSesion(ctx, () => ({
+      sessionID: sesionHablando().sessionID,
+      icono: iconoIndicador(),
+    }))
+    createEffect(() => {
+      iconoIndicador()
+      scheduleIndicador()
+    })
+    void refrescarSesionHablando()
 
     return () => {
       desmontado = true
