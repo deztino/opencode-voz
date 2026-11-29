@@ -106,8 +106,19 @@ const SESION_HABLANDO = {
   properties: {
     activo: { type: "boolean" },
     sessionID: { type: "string" },
+    pausado: { type: "boolean" },
   },
-  required: ["activo", "sessionID"],
+  required: ["activo", "sessionID", "pausado"],
+  additionalProperties: false,
+} as const
+
+/** Si el TTS está silenciado en esa sesión (el dictado sigue andando). */
+const SESION_SILENCIADA = {
+  type: "object",
+  properties: {
+    silenciada: { type: "boolean" },
+  },
+  required: ["silenciada"],
   additionalProperties: false,
 } as const
 
@@ -293,6 +304,10 @@ export const Voz = Rpc.define({
     alternarApagado: { input: SESION_ENTRADA, output: SESION_APAGADA },
     /** Consulta si el plugin está apagado en esa sesión. */
     estadoSesion: { input: SESION_ENTRADA, output: SESION_APAGADA },
+    /** Prende o apaga el silencio de TTS solo en esa sesión. */
+    alternarSilencio: { input: SESION_ENTRADA, output: SESION_SILENCIADA },
+    /** Consulta si el TTS está silenciado en esa sesión. */
+    estadoSilencio: { input: SESION_ENTRADA, output: SESION_SILENCIADA },
     /** Consulta si hay voz guardada para repetir en esa sesión. */
     tieneVoz: { input: SESION_ENTRADA, output: TIENE_VOZ },
     /** Consulta la posición y cantidad de audios guardados en esa sesión. */

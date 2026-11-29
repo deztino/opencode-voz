@@ -13,21 +13,26 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
 ## Novedades (dictado, barra de controles y servidores remotos)
 
 - **Sin popup de grabación:** mientras dictás, la barra arriba del cuadro de
-  escritura muestra una barra horizontal de nivel con los segundos, **Pausar /
-  Reanudar**, **Cancelar** y **Enviar voz**. Se ocultan las pills normales,
-  incluida **Ajustes**, y vuelven al terminar.
-- **Ajustes en un solo menú:** la pill **"⚙️ Ajustes"** abre un menú con Charla contínua,
-  APAGAR VOZ PLUGIN, Charla contínua, Género de Voz, Motor de lectura (Edge /
-  macOS), Motor de dictado
-  (Auto/ElevenLabs/Groq), Eco, Permisos en voz alta, Espera para enviar y
-  Espera en charla contínua (2/3/5/10/20 segundos, tocás para ciclar cada una),
-  Audio entre hilos (cortar anterior / esperar turno, lo mismo que `/cortar`) y
-  Corregir vocabulario (abre el archivo de palabras en orden alfabético y permite editarlo o borrar palabras, lo mismo que `/corregir`).
+  escritura muestra el medidor de voz en 8 segmentos, un semáforo **🔴 / 🟢**
+  (si el audio sirve para transcribir o todavía no), **Pausar / Reanudar**,
+  **Cancelar** y el botón principal **Enviar voz**. Al tocarlo, ese mismo botón
+  pasa a **Transcribiendo…** y después a **Enviar en Ns**, con el mismo color
+  rojo y sin cambiar de barra. Se ocultan las pills normales, incluida
+  **Ajustes**, y vuelven al terminar.
+- **Modo Zen por sesión (🤫 / 🧘‍♀️):** el primer botón de la barra silencia la
+  lectura de esa sesión sin apagar el dictado ni sus beeps. Con el silencio
+  prendido no se muestra **Escuchar** y **Charlar** no se puede activar.
+- **Ajustes en un solo menú:** la pill **"⚙️ Ajustes"** abre un menú con
+  APAGAR VOZ PLUGIN, 🗣Charlar, Género de Voz, Motor de lectura (Edge / macOS),
+  Motor de dictado (Auto/ElevenLabs/Groq), Eco, Permisos en voz alta, Espera
+  para enviar y Espera en charla contínua (2/3/5/10/20 segundos, tocás para
+  ciclar cada una), Audio entre hilos (cortar anterior / esperar turno, lo mismo
+  que `/cortar`), Reproducir el anterior, Corregir vocabulario (abre el archivo
+  de palabras en orden alfabético, permite editarlo o borrar palabras y muestra
+  arriba cantidad de palabras, caracteres y tokens aproximados, lo mismo que
+  `/corregir`), Reglas de lectura y la **Versión** al final.
   Reemplaza a las cuatro pills que estaban en la barra; en remoto estos
-  controles apuntan al plugin local. A la derecha de **Charla contínua** queda
-  el pill **Permisos 📣 / 🔕** (según esté prendido o silenciado): si lo apagás, no
-  se dicen los avisos de permiso pendiente ni las respuestas "Permitido una
-  vez / siempre" o "Permiso rechazado".
+  controles apuntan al plugin local.
 - **Sesión que está hablando, visible en la lista:** la fila/pestaña de esa sesión muestra **🔊 Reproduciendo** mientras suena, **❚❚ En pausa** en amarillo si está en pausa, y nada si el audio está en cola o sintetizándose. Usa el mismo mecanismo de inyección de DOM que el plugin de horas (no hay slot oficial para esa lista), así que depende de atributos internos de OpenCode.
 - **El texto va al compositor:** al transcribir, se agrega al final de lo que
   ya había escrito (con un espacio si hacía falta) y aparece **"Enviar en Ns"**;
@@ -61,6 +66,11 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
   que apaga lectura, avisos, Auto-mic y dictado solo en esa sesión (esconde el
   resto de las pills, corta de inmediato su audio y cola incluso entre
   instancias, y no interfiere con otras sesiones prendidas).
+- **Modo Zen por sesión (🤫 / 🧘‍♀️):** silencia respuestas, avisos y la
+  repetición solo en esa sesión, sin tocar el dictado ni sus beeps; con el
+  silencio prendido **Escuchar** no aparece y **Charlar** queda bloqueado.
+- **Versiones leídas bien:** `v0.2.49` o `0.2.49` se dicen "versión 0 punto 2
+  punto 49" en vez de leer los puntos como si fueran frases.
 - **Pausa real y repetición por sesión:** pill **"Voz"** arriba del cuadro de escritura:
   - **Voz** (gris): en reposo; al hacer clic repite el último mensaje leído de
     esa sesión al instante (separado por charla).
@@ -92,8 +102,12 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
     el beep antes de empezar a grabar. No se abre ningún modal: la charla de
     atrás queda totalmente visible y se puede scrollear mientras dictás.
   - Mientras grabás, la barra muestra **nivel de micrófono en 8 segmentos**
-    (`████░░░░`) junto a los segundos, más **Pausar / Reanudar**, **Cancelar** y
-    **Enviar voz**. `Enter` corta y transcribe al instante.
+    (`████░░░░`) junto a los segundos, un **semáforo 🔴 / 🟢** (todavía no hay
+    audio válido / ya hay audio válido), más **Pausar / Reanudar**, **Cancelar**
+    y **Enviar voz**. `Enter` corta y transcribe al instante.
+  - Al transcribir, el mismo botón pasa a **Transcribiendo…** y después a
+    **Enviar en Ns**; el medidor, el semáforo y **Cancelar** quedan en su lugar,
+    y el botón conserva el mismo fondo rojo en todas las fases.
   - Al transcribir, el texto se agrega al final del compositor con una cuenta
     regresiva: tocá el pill **"Enviar en Ns"** y se envía de una vez; si editás
     el texto se cancela la cuenta para que lo mandes con Enter, o esperás a que
@@ -106,11 +120,12 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
   - Cada intento queda en `~/.local/share/opencode/log/voz-dictado.log`
     (incluyendo si se envió vocabulario y cuántos términos/caracteres), y si
     falta la clave del motor elegido el popup avisa cuál falta.
-- **Modo Charla contínua on / off** (**Ajustes > Charla contínua**): mientras
-  esté prendido vuelve a abrir el micrófono automáticamente al terminar cada
-  respuesta (enviando siempre al hilo que respondió, aunque estés mirando otro,
-  y salteando la tanda si estás escribiendo con teclado), cierra solo si pasan
-  8 segundos sin voz. Al decir **"dejar de escuchar"**, **"deja de escuchar"**, **"parar dictado"** o **"para dictado"**
+- **Modo 🗣Charlar por sesión** (**Ajustes > 🗣Charlar** o el pill de la barra):
+  mientras esté prendido en una sesión, vuelve a abrir el micrófono
+  automáticamente al terminar cada respuesta **de esa sesión y solo si la estás
+  mirando** (si la respuesta llega a otra sesión, el mic no se abre), salteando
+  la tanda si estás escribiendo con teclado, y cierra solo si pasan 8 segundos
+  sin voz. Al decir **"dejar de escuchar"**, **"deja de escuchar"**, **"parar dictado"** o **"para dictado"**
   con la pill prendida (aunque hayas tocado Hablar), **envía el texto y sigue
   escuchando**; con la pill apagada, apaga la Charla contínua con beep largo y
   no envía. En remoto se dispara con el evento local
@@ -129,9 +144,9 @@ Podés ver el detalle completo de todas las funcionalidades en [`FEATURES.md`](.
 - **Reglas de lectura:** abrí **Ajustes > Reglas de lectura** (o el comando "Editar reglas de lectura") y editá el archivo `~/.config/opencode/voz-limpieza.md` con reglas `texto a buscar -> texto que se dice` (lado derecho vacío para borrar, líneas con `;` son comentarios). Viene con `*` suprimido, `#` → "número" y `codigo_corto=leer` para que se lea el texto dentro de los bloques de código; también podés poner `decir` o `omitir`. Se recarga sola al guardar.
 - **Frases para cortar:** "dejar de escuchar", "deja de escuchar", "dejar de dictar", "deja de dictar", "parar dictado" y "para dictado" (misma regla intencional: con charla prendida envía lo dictado y sigue escuchando; con la charla apagada cierra sin enviar). **"Enviar ahora"** (también "enviá ahora", "mandar ahora" y "mandá ahora") manda lo dictado al final de la frase **aunque la pill esté apagada**, sin incluir la frase en el mensaje. El "Gracias." fantasma que el reconocimiento agrega al final de una transcripción se descarta (antes solo detrás de esas frases).
 - Paleta de comandos: **Vocabulario de voz (`/corregir`)**, **Cortar audio de
-  otro hilo (`/cortar`)**, **Cambiar voz femenina o masculina**, **Activar o
-  desactivar Auto-mic**, **Hablar mensaje por voz**, **Pausar o seguir la voz**,
-  **Repetir el último mensaje**, **Detener la voz**, **Silenciar o activar la voz**.
+  otro hilo (`/cortar`)**, **Cambiar voz femenina o masculina**, **🗣Charlar**,
+  **Hablar mensaje por voz**, **Editar reglas de lectura**, **Pausar o seguir la
+  voz**, **Repetir el último mensaje**, **Detener la voz**, **Silenciar o activar la voz**.
 
 ## Estructura
 

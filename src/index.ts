@@ -49,6 +49,7 @@ const ARCHIVO_ESTADO_GENERO = join(tmpdir(), "opencode-tts-genero-estado.json")
 const ARCHIVO_ESTADO_MOTOR = join(tmpdir(), "opencode-tts-motor-estado.json")
 const ARCHIVO_ESTADO_MOTOR_VOZ = join(tmpdir(), "opencode-tts-motor-voz-estado.json")
 const ARCHIVO_ESTADO_SESIONES_APAGADAS = join(tmpdir(), "opencode-tts-sesiones-apagadas.json")
+const ARCHIVO_ESTADO_SESIONES_SILENCIADAS = join(tmpdir(), "opencode-tts-sesiones-silenciadas.json")
 const ARCHIVO_ESTADO_ECO_ACTIVO = join(tmpdir(), "opencode-tts-eco-activo-estado.json")
 const ARCHIVO_ESTADO_PERMISOS_VOZ = join(tmpdir(), "opencode-tts-permisos-voz-estado.json")
 const ARCHIVO_ESTADO_CONCURRENCIA = join(tmpdir(), "opencode-tts-concurrencia-estado.json")
@@ -124,6 +125,25 @@ function leerSesionesApagadas(): Set<string> | undefined {
   try {
     if (!existsSync(ARCHIVO_ESTADO_SESIONES_APAGADAS)) return undefined
     const data = JSON.parse(readFileSync(ARCHIVO_ESTADO_SESIONES_APAGADAS, "utf8")) as { ids?: unknown }
+    if (!Array.isArray(data.ids)) return undefined
+    return new Set(data.ids.filter((id): id is string => typeof id === "string"))
+  } catch {
+    return undefined
+  }
+}
+
+function guardarSesionesSilenciadas(sesiones: Set<string>) {
+  try {
+    writeFileSync(ARCHIVO_ESTADO_SESIONES_SILENCIADAS, JSON.stringify({ ids: Array.from(sesiones), ts: Date.now() }))
+  } catch {
+    // ignora
+  }
+}
+
+function leerSesionesSilenciadas(): Set<string> | undefined {
+  try {
+    if (!existsSync(ARCHIVO_ESTADO_SESIONES_SILENCIADAS)) return undefined
+    const data = JSON.parse(readFileSync(ARCHIVO_ESTADO_SESIONES_SILENCIADAS, "utf8")) as { ids?: unknown }
     if (!Array.isArray(data.ids)) return undefined
     return new Set(data.ids.filter((id): id is string => typeof id === "string"))
   } catch {
@@ -230,12 +250,13 @@ type EstadoHablandoInfo = {
   sessionID: string
   ctrl: string
   turno: string
+  pausado: boolean
   ts: number
 }
 
 function guardarEstadoHablando(
   activo: boolean,
-  opts?: { forzar?: boolean; sessionID?: string; ctrl?: string; turno?: string },
+  opts?: { forzar?: boolean; sessionID?: string; ctrl?: string; turno?: string; pausado?: boolean },
 ) {
   try {
     if (!activo && !opts?.forzar && existsSync(ARCHIVO_ESTADO_HABLANDO)) {
@@ -250,6 +271,7 @@ function guardarEstadoHablando(
         sessionID: activo ? (opts?.sessionID ?? "") : "",
         ctrl: activo ? (opts?.ctrl ?? "") : "",
         turno: activo ? (opts?.turno ?? "") : "",
+        pausado: activo && opts?.pausado === true,
         ts: Date.now(),
       }),
     )
@@ -261,7 +283,7 @@ function guardarEstadoHablando(
 function leerEstadoHablandoInfo(): EstadoHablandoInfo {
   try {
     if (!existsSync(ARCHIVO_ESTADO_HABLANDO)) {
-      return { activo: false, owner: "", sessionID: "", ctrl: "", turno: "", ts: 0 }
+      return { activo: false, owner: "", sessionID: "", ctrl: "", turno: "", pausado: false, ts: 0 }
     }
     const data = JSON.parse(readFileSync(ARCHIVO_ESTADO_HABLANDO, "utf8")) as Partial<EstadoHablandoInfo>
     const ts = typeof data.ts === "number" ? data.ts : 0
@@ -272,6 +294,7 @@ function leerEstadoHablandoInfo(): EstadoHablandoInfo {
       sessionID: typeof data.sessionID === "string" ? data.sessionID : "",
       ctrl: typeof data.ctrl === "string" ? data.ctrl : "",
       turno: typeof data.turno === "string" ? data.turno : "",
+      pausado: activo && data.pausado === true,
       ts,
     }
   } catch {
@@ -547,6 +570,16 @@ function clean(markdown: string): string {
     .replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
     .replace(/```([\s\S]*?)```/g, (_todo, interior: string) => reemplazoCodigo(interior))
     .replace(/`([^`\n]*)`/g, (_todo, interior: string) => reemplazoCodigo(interior))
+    // Versiones tipo v0.2.48: si llegan con dos puntos, el TTS las lee como un
+    // reloj (0:02:48 -> "cuarenta y ocho segundos").
+    .replace(
+      /(?<![\d.])\b(?:v)?(\d+)\.(\d+)\.(\d+)\b(?!\.\d)/gi,
+      (_todo, a: string, b: string, c: string, offset: number, texto: string) => {
+        const antes = texto.slice(Math.max(0, offset - 12), offset).toLowerCase()
+        const prefijo = /versi[oó]n\s*$/.test(antes) ? "" : "versión "
+        return ` ${prefijo}${a} punto ${b} punto ${c} `
+      },
+    )
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/https?:\/\/\S+/g, " ")
@@ -1088,7 +1121,7 @@ function promptParaGroq(terminos: string[]): string | undefined {
 }
 
 /** Versión del plugin que escribe el log (actualizar junto con package.json). */
-const VERSION_LOG = "0.2.48"
+const VERSION_LOG = "0.2.49"
 const RUTA_LOG_DICTADO = join(process.env.HOME ?? tmpdir(), ".local/share/opencode/log/voz-dictado.log")
 const MAX_LINEAS_LOG_DICTADO = 200
 const RUTA_LOG_REMOTO = join(process.env.HOME ?? tmpdir(), ".local/share/opencode/log/voz-remoto.log")
@@ -1658,6 +1691,46 @@ export default Plugin.define({
       return sesionesApagadas.has(id)
     }
 
+    // Silencio de TTS por sesión: distinto de "apagada", porque acá sigue andando
+    // el micrófono y los beeps del dictado; se callan respuestas, avisos y Escuchar.
+    const CLAVE_SESIONES_SILENCIADAS = "sesionesSilenciadas"
+    let sesionesSilenciadas = new Set<string>()
+    const guardadasSilencio = await ctx.storage.get(CLAVE_SESIONES_SILENCIADAS)
+    if (Array.isArray(guardadasSilencio)) {
+      sesionesSilenciadas = new Set(guardadasSilencio.filter((id): id is string => typeof id === "string"))
+    }
+    const compartidasSilencio = leerSesionesSilenciadas()
+    if (compartidasSilencio) {
+      sesionesSilenciadas = compartidasSilencio
+    } else if (sesionesSilenciadas.size > 0) {
+      guardarSesionesSilenciadas(sesionesSilenciadas)
+    }
+
+    function sesionSilenciada(id: string | undefined): boolean {
+      if (!id) return false
+      const actual = leerSesionesSilenciadas()
+      if (actual) sesionesSilenciadas = actual
+      return sesionesSilenciadas.has(id)
+    }
+
+    async function alternarSilencioSesion(id: string) {
+      const actual = leerSesionesSilenciadas()
+      if (actual) sesionesSilenciadas = actual
+      if (sesionesSilenciadas.has(id)) {
+        sesionesSilenciadas.delete(id)
+      } else {
+        sesionesSilenciadas.add(id)
+        // Corte inmediato del audio de esa sesión; los beeps del dictado no se tocan.
+        cortarAudioGlobal(id)
+        if (sesionHablando === id || sesionEco === id || (!sesionHablando && sesionActiva === id)) {
+          stopSpeaking()
+        }
+      }
+      guardarSesionesSilenciadas(sesionesSilenciadas)
+      await ctx.storage.set(CLAVE_SESIONES_SILENCIADAS, Array.from(sesionesSilenciadas))
+      return sesionesSilenciadas.has(id)
+    }
+
     function generoActual(): GeneroVoz {
       const compartido = leerEstadoGenero()
       if (compartido && compartido !== genero) genero = compartido
@@ -1860,6 +1933,15 @@ export default Plugin.define({
         esperarReanudar = undefined
         resolver?.()
       }
+      // El indicador del sidebar lee el archivo compartido, no el estado local:
+      // publicamos también «pausado» para que se vea desde otra sesión.
+      guardarEstadoHablando(true, {
+        forzar: true,
+        sessionID: sesionHablando,
+        ctrl: archivoCtrl,
+        turno: turnoActivo,
+        pausado,
+      })
       publicar()
     }
 
@@ -2150,6 +2232,7 @@ export default Plugin.define({
       forzar = false,
       alEmpezar?: () => void,
     ): Promise<{ ok: boolean; stopped: boolean }> {
+      if (sesionSilenciada(sessionID ?? sesionActiva)) return { ok: false, stopped: false }
       if (!(await esperarSiPausado(gen))) return { ok: false, stopped: false }
       if ((!forzar && sessionID && sesionApagada(sessionID)) || perdioTurnoVoz(turno)) {
         return { ok: false, stopped: false }
@@ -2257,6 +2340,7 @@ export default Plugin.define({
       turno?: string,
       alEmpezar?: () => void,
     ): Promise<boolean> {
+      if (sesionSilenciada(sessionID ?? sesionActiva)) return false
       logTextoTts("say", text)
       if (!(await esperarSiPausado(gen))) return false
       if (sessionID) sesionHablando = sessionID
@@ -2272,6 +2356,7 @@ export default Plugin.define({
     }
 
     function encolarFragmento(text: string, sessionID?: string, forzar = false) {
+      if (sesionSilenciada(sessionID ?? sesionActiva)) return
       if (dictandoEnCurso() || ((muted || sesionApagada(sessionID ?? sesionActiva)) && !forzar)) return
       // En Linux no hay say ni AVFoundation: el texto se lee en la máquina del usuario.
       if (process.platform !== "darwin") avisarTextoParaLeer?.(text, sessionID)
@@ -2437,6 +2522,7 @@ export default Plugin.define({
     }
 
     function decirTrabajando() {
+      if (sesionSilenciada(sesionActiva)) return
       if (muted || sesionActualApagada() || !ecoActual() || dictandoEnCurso() || alguienHablando() || pausado || !ejecutando || esperandoPermiso || trabajandoEnCola || ecoUsuarioEnCurso()) return
       if (!reclamarTurnoTrabajando()) return
       trabajandoEnCola = true
@@ -2481,6 +2567,10 @@ export default Plugin.define({
     }
 
     function decirAviso(frase: string, inclusoSiHablando = false, onFin?: (sono: boolean) => void) {
+      if (sesionSilenciada(sesionActiva)) {
+        onFin?.(false)
+        return
+      }
       if (muted || sesionActualApagada() || dictandoEnCurso() || pausado || (!inclusoSiHablando && alguienHablando())) {
         onFin?.(false)
         return
@@ -2519,7 +2609,7 @@ export default Plugin.define({
 
     function decirEcoUsuario(texto: string, sessionID?: string) {
       const id = sessionID ?? sesionActiva
-      if (muted || sesionApagada(id) || !ecoActual() || dictandoEnCurso()) return
+      if (sesionSilenciada(id) || muted || sesionApagada(id) || !ecoActual() || dictandoEnCurso()) return
       if (concurrenciaActual() === "cortar") {
         cortarAudioGlobal()
         turnoEco = reclamarTurnoVoz(id)
@@ -2663,16 +2753,18 @@ export default Plugin.define({
       mensajeActual = msgId
     }
 
-    function repetirUltimo(sessionID?: string, indice?: number) {
+    function repetirUltimo(sessionID?: string, indice?: number, ultimo = false) {
       if (hablando) return
       const id = sessionID || sesionActiva
-      if (!id) return
+      if (!id || sesionSilenciada(id)) return
       const mensajes = ultimosPorSesion.get(id)
       if (!mensajes?.length) return
-      const destino = Math.max(
-        0,
-        Math.min(mensajes.length - 1, indice ?? indiceAudioPorSesion.get(id) ?? mensajes.length - 1),
-      )
+      const destino = ultimo
+        ? mensajes.length - 1
+        : Math.max(
+            0,
+            Math.min(mensajes.length - 1, indice ?? indiceAudioPorSesion.get(id) ?? mensajes.length - 1),
+          )
       indiceAudioPorSesion.set(id, destino)
       guardarCacheAudios()
       const entrada = mensajes[destino]
@@ -2738,7 +2830,8 @@ export default Plugin.define({
         },
         repetir: async (input) => {
           const { sessionID } = (input ?? {}) as { sessionID?: string }
-          repetirUltimo(sessionID)
+          // Escuchar siempre lee el último; el anterior se pide desde Ajustes.
+          repetirUltimo(sessionID, undefined, true)
           return estadoActual()
         },
         parar: async () => {
@@ -2750,7 +2843,11 @@ export default Plugin.define({
         estado: async () => estadoActual(),
         sesionHablando: async () => {
           const info = leerEstadoHablandoInfo()
-          return { activo: info.activo, sessionID: info.activo ? info.sessionID : "" }
+          return {
+            activo: info.activo,
+            sessionID: info.activo ? info.sessionID : "",
+            pausado: info.activo && info.pausado,
+          }
         },
         alternar: async () => {
           muted = !muted
@@ -2829,6 +2926,15 @@ export default Plugin.define({
         estadoSesion: async (input) => {
           const { sessionID } = input as { sessionID: string }
           return { apagada: sesionApagada(sessionID) }
+        },
+        alternarSilencio: async (input) => {
+          const { sessionID } = input as { sessionID: string }
+          const silenciada = await alternarSilencioSesion(sessionID)
+          return { silenciada }
+        },
+        estadoSilencio: async (input) => {
+          const { sessionID } = input as { sessionID: string }
+          return { silenciada: sesionSilenciada(sessionID) }
         },
         tieneVoz: async (input) => {
           const { sessionID } = (input ?? {}) as { sessionID?: string }
